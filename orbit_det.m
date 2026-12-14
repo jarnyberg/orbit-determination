@@ -117,5 +117,30 @@ end
 xlabel('Time [s]');
 sgtitle('Nominal and Perturbed State Trajectories');
 
+% Nonlinear system with ode45
+
+% No control input
+u = [0; 0];
+
+% Propagate the nonlinear perturbed trajectory for comparison
+initialPerturbedState = xPerturbed(:,1);
+
+% Initial total state
+x0_nl = xnom(:,1) + dx(:,1);
+
+[tNonlinear, nonlinearState] = ode45(@(t,x) orbitDynamics(x,u,mu), t, x0_nl);
+
+% Plot nonlinear and linearized perturbed trajectories
+figure;
+plot(xnom(1,:), xnom(3,:), 'b--', 'LineWidth', 1.5);
+hold on;
+plot(xPerturbed(1,:), xPerturbed(3,:), 'g-', 'LineWidth', 1.5);
+plot(nonlinearState(:,1), nonlinearState(:,3), 'r:', 'LineWidth', 1.5);
+plot(0, 0, 'ko', 'MarkerFaceColor', 'k');
+axis equal; grid on;
+xlabel('X Position [km]'); ylabel('Y Position [km]');
+legend('Nominal Orbit', 'Linearized Perturbation', 'Nonlinear Propagation', 'Earth');
+title('Linearized and Nonlinear Perturbed Trajectories');
+
 
 
