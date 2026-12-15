@@ -1,4 +1,5 @@
 clear; clc;
+close all;
 
 % Constants
 mu = 398600;          % Earth's gravitational parameter [km^3/s^2]
@@ -24,30 +25,6 @@ x0 = [x1_0; x2_0; x3_0; x4_0];
 N_stations = 12;      % Number of ground stations
 theta_spacing = pi/6; % Angular separation [rad]
 theta0 = (0:N_stations-1)*theta_spacing;
-
-% Define nonlinear state equations
-% f = [
-%     x2;
-%     -mu*x1/r^3 + u1;
-%     x4;
-%     -mu*x3/r^3 + u2
-% ];
-
-% % Relative position
-% dX = x1 - Xs;
-% dY = x3 - Ys;
-% 
-% % Relative velocity
-% dX_dot = x2 - Xs_dot;
-% dY_dot = x4 - Ys_dot;
-% 
-% % Nonlinear measurement equations
-% rho = sqrt(dX^2 + dY^2);
-% rho_dot = (dX*dX_dot + dY*dY_dot)/rho;
-% phi = atan(dY/dX);
-% 
-% % Measurement vector for an arbitrary station i
-% h_i = [rho; rho_dot; phi];
 
 dt = 10; % seconds
 
@@ -80,42 +57,34 @@ end
 % Reconstruct the perturbed state trajectory
 xPerturbed = xnom + dx;
 
-% Plot nominal and perturbed orbital trajectories
-figure;
-plot(xnom(1,:), xnom(3,:), 'b--', 'LineWidth', 1.5);
-hold on;
-plot(xPerturbed(1,:), xPerturbed(3,:), 'g-', 'LineWidth', 1.5);
-plot(0, 0, 'ko', 'MarkerFaceColor', 'k');
-axis equal;
-grid on;
-xlabel('X Position [km]');
-ylabel('Y Position [km]');
-legend('Nominal Orbit', 'Perturbed Orbit', 'Earth', 'Location', 'best');
-title('Nominal and Perturbed Orbital Trajectories');
-
 % Plot each state on its own axis
 labels = {'X [km]', ...
           'Xdot [km/s]', ...
           'Y [km]', ...
           'Ydot [km/s]'};
 
+% Linearized DT Dynamics Plot
 figure;
-
 for j = 1:4
-
     subplot(4,1,j);
-
-    plot(t,xnom(j,:),'b--');
-    hold on;
-    plot(t,xPerturbed(j,:),'g-');
-
+    plot(t,xPerturbed(j,:));
+    plot(t,xnom(j,:))
     ylabel(labels{j});
     grid on;
-
 end
-
 xlabel('Time [s]');
-sgtitle('Nominal and Perturbed State Trajectories');
+sgtitle('States vs. Time, Linearized Approximate Dynamics Simulation');
+
+% Linearized Perturbations Plot
+figure;
+for j = 1:4
+    subplot(4,1,j);
+    plot(t,dx(j,:));
+    ylabel(labels{j});
+    grid on;
+end
+xlabel('Time [s]');
+sgtitle('Linearized Approx. Perturbations vs. Time')
 
 % Nonlinear system with ode45
 
@@ -125,22 +94,94 @@ u = [0; 0];
 % Propagate the nonlinear perturbed trajectory for comparison
 initialPerturbedState = xPerturbed(:,1);
 
-% Initial total state
-x0_nl = xnom(:,1) + dx(:,1);
+[tNonlinear, nonlinearState] = ode45(@(t,x) orbitDynamics(x,u,mu), t, initialPerturbedState);
+nonlinearState = nonlinearState'; % transpose to match matrix convention
 
-[tNonlinear, nonlinearState] = ode45(@(t,x) orbitDynamics(x,u,mu), t, x0_nl);
+% Nonlinear Simulation of System Dynamics Plot
+for j = 1:4
+    subplot(4,1,j);
+    plot(t,nonlinearState(j,:),'g-');
+    ylabel(labels{j});
+    grid on;
+end
+xlabel('Time [s]');
+sgtitle('States vs. Time, Full Nonlinear Dynamics Simulation');
 
-% Plot nonlinear and linearized perturbed trajectories
+% Measurements
+
+% Precalculate station states and store in 3-dim matrix
+% state x time step x station ID
+xs_all = zeros(4,length(t),N_stations); 
+
+for k = 1:length(t)
+    for i = 1:N_stations
+        xs_all(:,k,i) = stationState(i,t(k),we,Re);
+    end
+end
+
+% Generate nonlinear, nominal measurements
+nonlinearMeasurement = nan(3,length(t),N_stations);
+linearizedMeasurement = nan(3,length(t),N_stations);
+
+for k = 1:length(t)
+    for i = 1:N_stations
+
+        % Extract station state
+        xs = xs_all(:,k,i);
+        
+        % Check whether the spacecraft is visible from the station
+        if stationVisible(nonlinearState(:,k),xs)
+
+            % Calculate nonlinear measurements
+            nonlinearMeasurement(:,k,i) = measurementModel(nonlinearState(:,k),xs);
+
+            % Calculate nominal measurements
+            nominalMeasurement = measurementModel(xnom(:,k),xs);
+
+            % Measurement Jacobian
+            Ci = measurementJacobian(xnom(:,k),xs);
+
+            % Calculate linearized measurements
+            linearizedMeasurement(:,k,i) = nominalMeasurement + Ci*dx(:,k);
+
+        end
+    end
+end
+
+% Plot each measurement on its own axis
+labels = {'$\rho^i$ [km]', ...
+          '$\dot{\rho}^i$ [km/s]', ...
+          '$\phi^i$ [rad]'};
+colors = lines(N_stations);
+
+% Linearized Model Approx Measurements Plot
 figure;
-plot(xnom(1,:), xnom(3,:), 'b--', 'LineWidth', 1.5);
-hold on;
-plot(xPerturbed(1,:), xPerturbed(3,:), 'g-', 'LineWidth', 1.5);
-plot(nonlinearState(:,1), nonlinearState(:,3), 'r:', 'LineWidth', 1.5);
-plot(0, 0, 'ko', 'MarkerFaceColor', 'k');
-axis equal; grid on;
-xlabel('X Position [km]'); ylabel('Y Position [km]');
-legend('Nominal Orbit', 'Linearized Perturbation', 'Nonlinear Propagation', 'Earth');
-title('Linearized and Nonlinear Perturbed Trajectories');
+for j = 1:3
+    subplot(3,1,j);
+    hold on;
+    for i = 1:N_stations
+        plot(t,linearizedMeasurement(j,:,i),'.','Color',colors(i,:));
+    end
+    ylabel(labels{j},'Interpreter','latex');
+    grid on;
+    hold off;
+end
+xlabel('Time [s]');
+sgtitle('Approximate Linearized Model Data Simulation');
 
+% Nonlinear Model Measurements Plot
+figure;
+for j = 1:3
+    subplot(3,1,j);
+    hold on;
+    for i = 1:N_stations
+        plot(t,nonlinearMeasurement(j,:,i), '.', 'Color', colors(i,:));
+    end
+    ylabel(labels{j},'Interpreter','latex');
+    grid on;
+    hold off;
+end
+xlabel('Time [s]');
+sgtitle('Full Nonlinear Model Data Simulation');
 
 

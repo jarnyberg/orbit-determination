@@ -1,4 +1,5 @@
 % Evaluate time-dependent Jacobian matrix
+
 function A = dynamicsJacobian(x,mu)
     x1 = x(1);
     x3 = x(3);
