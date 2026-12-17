@@ -1,6 +1,9 @@
 clear; clc;
 close all;
 
+% Provided Qtrue, Rtrue, and measurement data
+load('orbitdeterm_finalproj_KFdata.mat')
+
 % Constants
 mu = 398600;          % Earth's gravitational parameter [km^3/s^2]
 Re = 6378;            % Earth's radius [km]
@@ -27,6 +30,8 @@ theta_spacing = pi/6; % Angular separation [rad]
 theta0 = (0:N_stations-1)*theta_spacing;
 
 dt = 10; % seconds
+
+%% Linearized Discrete Time Dynamics
 
 % Preallocate time and perturbation state vectors
 t = 0:dt:2*pi()/w0; % Time vector [s]
@@ -58,7 +63,7 @@ end
 xPerturbed = xnom + dx;
 
 % Plot each state on its own axis
-labels = {'X [km]', ...
+stateLabels = {'X [km]', ...
           'Xdot [km/s]', ...
           'Y [km]', ...
           'Ydot [km/s]'};
@@ -69,7 +74,7 @@ for j = 1:4
     subplot(4,1,j);
     plot(t,xPerturbed(j,:));
     plot(t,xnom(j,:))
-    ylabel(labels{j});
+    ylabel(stateLabels{j});
     grid on;
 end
 xlabel('Time [s]');
@@ -80,34 +85,35 @@ figure;
 for j = 1:4
     subplot(4,1,j);
     plot(t,dx(j,:));
-    ylabel(labels{j});
+    ylabel(stateLabels{j});
     grid on;
 end
 xlabel('Time [s]');
 sgtitle('Linearized Approx. Perturbations vs. Time')
 
-% Nonlinear system with ode45
+%% Nonlinear system with ode45
 
-% No control input
-u = [0; 0];
+% No control input, no process noise
+u_zero = [0; 0];
+w_zero = [0; 0];
 
 % Propagate the nonlinear perturbed trajectory for comparison
 initialPerturbedState = xPerturbed(:,1);
 
-[tNonlinear, nonlinearState] = ode45(@(t,x) orbitDynamics(x,u,mu), t, initialPerturbedState);
+[tNonlinear, nonlinearState] = ode45(@(t,x) orbitDynamics(x,u_zero,w_zero,mu), t, initialPerturbedState);
 nonlinearState = nonlinearState'; % transpose to match matrix convention
 
 % Nonlinear Simulation of System Dynamics Plot
 for j = 1:4
     subplot(4,1,j);
     plot(t,nonlinearState(j,:),'g-');
-    ylabel(labels{j});
+    ylabel(stateLabels{j});
     grid on;
 end
 xlabel('Time [s]');
 sgtitle('States vs. Time, Full Nonlinear Dynamics Simulation');
 
-% Measurements
+%% Measurements
 
 % Precalculate station states and store in 3-dim matrix
 % state x time step x station ID
@@ -149,7 +155,7 @@ for k = 1:length(t)
 end
 
 % Plot each measurement on its own axis
-labels = {'$\rho^i$ [km]', ...
+measurementLabels = {'$\rho^i$ [km]', ...
           '$\dot{\rho}^i$ [km/s]', ...
           '$\phi^i$ [rad]'};
 colors = lines(N_stations);
@@ -162,7 +168,7 @@ for j = 1:3
     for i = 1:N_stations
         plot(t,linearizedMeasurement(j,:,i),'.','Color',colors(i,:));
     end
-    ylabel(labels{j},'Interpreter','latex');
+    ylabel(measurementLabels{j},'Interpreter','latex');
     grid on;
     hold off;
 end
@@ -177,11 +183,49 @@ for j = 1:3
     for i = 1:N_stations
         plot(t,nonlinearMeasurement(j,:,i), '.', 'Color', colors(i,:));
     end
-    ylabel(labels{j},'Interpreter','latex');
+    ylabel(measurementLabels{j},'Interpreter','latex');
     grid on;
     hold off;
 end
 xlabel('Time [s]');
 sgtitle('Full Nonlinear Model Data Simulation');
 
+%% Truth Model Using Nonlinear Equations
+
+% Generate the process noise
+L = chol(Qtrue,'lower');
+w = L*randn(2,length(tvec)-1);
+
+% Implement nonlinear discrete time model
+
+% Initial true state
+xTrue = zeros(4,length(tvec));
+xTrue(:,1) = xnom(:,1);
+
+for k = 1:length(tvec)-1
+
+    % Disturbance for current sampling interval
+    wk = w(:,k);
+
+    % Integrate nonlinear dynamics for one interval
+    [~,xSolution] = ode45( ...
+        @(t,x) orbitDynamics(x,u_zero,wk,mu), ...
+        [0 dt],xTrue(:,k));
+
+    % Store final state (take the transpose to make a column vector)
+    xTrue(:,k+1) = xSolution(end,:)';
+
+end
+
+% Nonlinear Truth Model Plot
+for j = 1:4
+    subplot(4,1,j);
+    hold on;
+    plot(tvec,xTrue(j,:));
+    ylabel(stateLabels{j});
+    hold off;
+    grid on;
+end
+xlabel('Time [s]');
+sgtitle('States vs. Time, Full Nonlinear Simulation Including Disturbance Noise');
 

@@ -1,0 +1,231 @@
+clear; clc;
+close all;
+
+% Provided Qtrue, Rtrue, and measurement data
+load('orbitdeterm_finalproj_KFdata.mat')
+
+% Constants
+mu = 398600;          % Earth's gravitational parameter [km^3/s^2]
+Re = 6378;            % Earth's radius [km]
+h = 300;              % Initial orbital altitude [km]
+r0 = Re + h;          % Nominal orbital radius [km]
+we = 2*pi/86400;      % Earth's angular velocity [rad/s]
+
+% Derived Orbital Parameters
+w0 = sqrt(mu/r0^3);   % Nominal orbital angular velocity [rad/s]
+v0 = r0*w0;           % Nominal orbital speed [km/s]
+T0 = 2*pi/w0;         % Nominal orbital period [s]
+
+% Nominal Initial Conditions
+x1_0 = r0;              % Initial X position [km]
+x2_0 = 0;           % Initial X velocity [km/s]
+x3_0 = 0;               % Initial Y position [km]
+x4_0 = v0;          % Initial Y velocity [km/s]
+
+x0 = [x1_0; x2_0; x3_0; x4_0];
+
+% Ground Station Parameters
+N_stations = 12;      % Number of ground stations
+theta_spacing = pi/6; % Angular separation [rad]
+theta0 = (0:N_stations-1)*theta_spacing;
+
+dt = 10; % seconds
+
+%% Linearized Discrete Time Dynamics
+
+% Preallocate time and perturbation state vectors
+t = 0:dt:2*pi()/w0; % Time vector [s]
+dx = zeros(4, length(t)); % Perturbation state vector
+
+% Define nominal state
+xnom = [r0*cos(w0*t);
+        -r0*w0*sin(w0*t);
+        r0*sin(w0*t);
+        r0*w0*cos(w0*t)];
+
+% Initialize perturbation
+dx(:,1) = [2; 0.002; -2; 0.004];
+
+for k = 1:length(t)-1
+
+    % Evalulate Jacobian at nominal state
+    A_k = dynamicsJacobian(xnom(:,k), mu);
+
+    % Discretize dynamics
+    F_k = expm(A_k * dt);
+
+    % Propagate perturbation
+    dx(:,k+1) = F_k * dx(:,k);
+
+end
+
+% Reconstruct the perturbed state trajectory
+xPerturbed = xnom + dx;
+
+% Plot each state on its own axis
+stateLabels = {'X [km]', ...
+          'Xdot [km/s]', ...
+          'Y [km]', ...
+          'Ydot [km/s]'};
+
+% Linearized DT Dynamics Plot
+figure;
+for j = 1:4
+    subplot(4,1,j);
+    plot(t,xPerturbed(j,:));
+    plot(t,xnom(j,:))
+    ylabel(stateLabels{j});
+    grid on;
+end
+xlabel('Time [s]');
+sgtitle('States vs. Time, Linearized Approximate Dynamics Simulation');
+
+% Linearized Perturbations Plot
+figure;
+for j = 1:4
+    subplot(4,1,j);
+    plot(t,dx(j,:));
+    ylabel(stateLabels{j});
+    grid on;
+end
+xlabel('Time [s]');
+sgtitle('Linearized Approx. Perturbations vs. Time')
+
+%% Nonlinear system with ode45
+
+% No control input, no process noise
+u_zero = [0; 0];
+w_zero = [0; 0];
+
+% Propagate the nonlinear perturbed trajectory for comparison
+initialPerturbedState = xPerturbed(:,1);
+
+[tNonlinear, nonlinearState] = ode45(@(t,x) orbitDynamics(x,u_zero,w_zero,mu), t, initialPerturbedState);
+nonlinearState = nonlinearState'; % transpose to match matrix convention
+
+% Nonlinear Simulation of System Dynamics Plot
+for j = 1:4
+    subplot(4,1,j);
+    plot(t,nonlinearState(j,:),'g-');
+    ylabel(stateLabels{j});
+    grid on;
+end
+xlabel('Time [s]');
+sgtitle('States vs. Time, Full Nonlinear Dynamics Simulation');
+
+%% Measurements
+
+% Precalculate station states and store in 3-dim matrix
+% state x time step x station ID
+xs_all = zeros(4,length(t),N_stations); 
+
+for k = 1:length(t)
+    for i = 1:N_stations
+        xs_all(:,k,i) = stationState(i,t(k),we,Re);
+    end
+end
+
+% Generate nonlinear, nominal measurements
+nonlinearMeasurement = nan(3,length(t),N_stations);
+linearizedMeasurement = nan(3,length(t),N_stations);
+
+for k = 1:length(t)
+    for i = 1:N_stations
+
+        % Extract station state
+        xs = xs_all(:,k,i);
+        
+        % Check whether the spacecraft is visible from the station
+        if stationVisible(nonlinearState(:,k),xs)
+
+            % Calculate nonlinear measurements
+            nonlinearMeasurement(:,k,i) = measurementModel(nonlinearState(:,k),xs);
+
+            % Calculate nominal measurements
+            nominalMeasurement = measurementModel(xnom(:,k),xs);
+
+            % Measurement Jacobian
+            Ci = measurementJacobian(xnom(:,k),xs);
+
+            % Calculate linearized measurements
+            linearizedMeasurement(:,k,i) = nominalMeasurement + Ci*dx(:,k);
+
+        end
+    end
+end
+
+% Plot each measurement on its own axis
+measurementLabels = {'$\rho^i$ [km]', ...
+          '$\dot{\rho}^i$ [km/s]', ...
+          '$\phi^i$ [rad]'};
+colors = lines(N_stations);
+
+% Linearized Model Approx Measurements Plot
+figure;
+for j = 1:3
+    subplot(3,1,j);
+    hold on;
+    for i = 1:N_stations
+        plot(t,linearizedMeasurement(j,:,i),'.','Color',colors(i,:));
+    end
+    ylabel(measurementLabels{j},'Interpreter','latex');
+    grid on;
+    hold off;
+end
+xlabel('Time [s]');
+sgtitle('Approximate Linearized Model Data Simulation');
+
+% Nonlinear Model Measurements Plot
+figure;
+for j = 1:3
+    subplot(3,1,j);
+    hold on;
+    for i = 1:N_stations
+        plot(t,nonlinearMeasurement(j,:,i), '.', 'Color', colors(i,:));
+    end
+    ylabel(measurementLabels{j},'Interpreter','latex');
+    grid on;
+    hold off;
+end
+xlabel('Time [s]');
+sgtitle('Full Nonlinear Model Data Simulation');
+
+%% Truth Model Using Nonlinear Equations
+
+% Generate the process noise
+L = chol(Qtrue,'lower');
+w = L*randn(2,length(tvec)-1);
+
+% Implement nonlinear discrete time model
+
+% Initial true state
+xTrue = zeros(4,length(tvec));
+xTrue(:,1) = xnom(:,1);
+
+for k = 1:length(tvec)-1
+
+    % Disturbance for current sampling interval
+    wk = w(:,k);
+
+    % Integrate nonlinear dynamics for one interval
+    [~,xSolution] = ode45( ...
+        @(t,x) orbitDynamics(x,u_zero,wk,mu), ...
+        [0 dt],xTrue(:,k));
+
+    % Store final state (take the transpose to make a column vector)
+    xTrue(:,k+1) = xSolution(end,:)';
+
+end
+
+% Nonlinear Truth Model Plot
+for j = 1:4
+    subplot(4,1,j);
+    hold on;
+    plot(tvec,xTrue(j,:),'g-');
+    ylabel(labels{j});
+    hold off;
+    grid on;
+end
+xlabel('Time [s]');
+sgtitle('States vs. Time, Full Nonlinear Simulation Including Disturbance Noise');
+
