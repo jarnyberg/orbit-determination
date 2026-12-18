@@ -3,6 +3,7 @@ close all;
 
 % Provided Qtrue, Rtrue, and measurement data
 load('orbitdeterm_finalproj_KFdata.mat')
+%load("C:\Users\musta\Downloads\orbitdeterm_finalproj_KFdata.mat");
 
 % Constants
 mu = 398600;          % Earth's gravitational parameter [km^3/s^2]
@@ -10,7 +11,7 @@ Re = 6378;            % Earth's radius [km]
 h = 300;              % Initial orbital altitude [km]
 r0 = Re + h;          % Nominal orbital radius [km]
 we = 2*pi/86400;      % Earth's angular velocity [rad/s]
-
+t = tvec;
 % Derived Orbital Parameters
 w0 = sqrt(mu/r0^3);   % Nominal orbital angular velocity [rad/s]
 v0 = r0*w0;           % Nominal orbital speed [km/s]
@@ -229,3 +230,87 @@ end
 xlabel('Time [s]');
 sgtitle('States vs. Time, Full Nonlinear Simulation Including Disturbance Noise');
 
+% Designing an EKF for the non-linear function
+% Initialize EKF state and covariance
+xEkf = zeros(4,length(tvec));
+P = zeros(4,4,length(tvec)); % Covariance
+xEkf(:,1) = initialPerturbedState;
+P(:,:,1) = diag([1, 1e-4, 1, 1e-4]);
+
+% Define process and measurement noise covariances
+Q = Qtrue; 
+R = Rtrue;
+% Prediction Step of EKF by evaluating current estimate from nonlinear model
+u_zero = [0; 0];
+w_zero = [0;0];
+% Generate the process noise
+L = chol(Qtrue,'lower');
+w = L*randn(2,length(tvec)-1);
+
+
+F_ekf = zeros(4,4,length(tvec));
+
+
+
+% Predict Covariance P
+Gamma = [0 0;
+         1 0;
+         0 0;
+         0 1];
+Wtilde = Q;
+
+%%Use Van Loan method to find covariance of process noise
+n = size(xEkf,1);
+
+[A0] = dynamicsJacobian(initialPerturbedState,mu);
+M = dt*[-A0, Gamma*Wtilde*Gamma';
+            zeros(size(A0)), A0'];
+matrexp_M = expm(M);       
+invFQblock = matrexp_M(1:n,end+1-n:end);
+F0 = matrexp_M(end+1-n:end,end+1-n:end);
+Qneed_to_tune = F0*invFQblock;
+Rtune = R;
+% measurement step
+
+
+for j = 1:length(tvec)-1
+    H_ekf =[];
+    [~, estimate_state] = ode45(@(t,x) orbitDynamics(x,u_zero,w_zero,mu), [tvec(j), tvec(j+1)],xEkf(:,j));
+    xEkf(:,j+1)= estimate_state(end,:)';
+    A_ekf = dynamicsJacobian(xEkf(:,j), mu);
+    F_ekf(:,:,j) = expm(A_ekf*dt);
+    P(:,:,j+1) = F_ekf(:,:,j)*P(:,:,j)*F_ekf(:,:,j)' + Qneed_to_tune;
+    y_curr = ydata{j+1};
+    for col = 1:size(y_curr,2)
+        i = y_curr(4, col);          % 4th row = Station ID
+        z = y_curr(1:3, col);        % Rows 1 to 3 = the 3 measurements
+        xs_i = stationState(i, tvec(j+1), we, Re); % Station state at tvec(j+1)
+    
+        H_ekf = measurementJacobian(xEkf(:,j+1), xs_i);
+       
+ 
+        K_gain = P(:,:,j+1)*H_ekf'*inv((H_ekf*P(:,:,j+1)*H_ekf'+Rtune));
+        error = z-measurementModel(xEkf(:,j+1), xs_i);
+
+         xEkf(:,j+1) = xEkf(:,j+1) + K_gain*error;
+         P(:,:,j+1) = (eye(4) - K_gain*H_ekf)*P(:,:,j+1);
+    end
+end
+%Plotting the EKF estimation errors with +/- 2-sigma Bounds
+
+err_ekf = xTrue - xEkf;
+figure;
+for j = 1:4
+    subplot(4,1,j);
+    sigma2 = 2 * sqrt(squeeze(P(j,j,:)))';
+    plot(tvec, err_ekf(j,:), 'b', 'LineWidth', 1.2); hold on;
+    plot(tvec, sigma2, 'r--', 'LineWidth', 1);
+    plot(tvec, -sigma2, 'r--', 'LineWidth', 1);
+    ylabel(stateLabels{j});
+    grid on;
+    if j == 1
+        legend('Estimation Error', '+2\sigma Bound', '-2\sigma Bound');
+    end
+end
+xlabel('Time [s]');
+sgtitle('EKF State Estimation Errors vs. Time');
