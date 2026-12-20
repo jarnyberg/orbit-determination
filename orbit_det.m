@@ -198,37 +198,10 @@ sgtitle('Full Nonlinear Model Data Simulation');
 
 %% Truth Model Using Nonlinear Equations
 
-% Generate the process noise
-L = chol(Qtrue,'lower');
-w = L*randn(2,length(tvec)-1);
-
-% Generate noise for all stations, only use for visible stations
-LR = chol(Rtrue,'lower');
-% Measurement component x time step x station ID
-v = zeros(3,length(tvec),N_stations);
-
-for i = 1:N_stations
-    v(:,:,i) = LR*randn(3,length(tvec));
-end
-
-xTrue = generateTruth(tvec,xnom(:,1),w,mu); %we will use This in our nees
-ySim = generateMeasurements(xTrue,tvec,v,we,Re,N_stations); 
-
-% Nonlinear Truth Model Plot
-for j = 1:4
-    subplot(4,1,j);
-    hold on;
-    plot(tvec,xTrue(j,:));
-    ylabel(stateLabels{j});
-    hold off;
-    grid on;
-end
-xlabel('Time [s]');
-sgtitle('States vs. Time, Full Nonlinear Simulation Including Disturbance Noise');
-
 % Designing an EKF for the non-linear function
 % Initialize EKF state and covariance
 xEkf = zeros(4,length(tvec));
+error_true = zeros(4,length(tvec));
 P = zeros(4,4,length(tvec)); % Covariance
 xEkf(:,1) = initialPerturbedState;
 P(:,:,1) = diag([1, 1e-4, 1, 1e-4]);
@@ -239,14 +212,8 @@ R = Rtrue;
 % Prediction Step of EKF by evaluating current estimate from nonlinear model
 u_zero = [0; 0];
 w_zero = [0;0];
-% Generate the process noise
-L = chol(Qtrue,'lower');
-w = L*randn(2,length(tvec)-1);
-
 
 F_ekf = zeros(4,4,length(tvec));
-
-
 
 % Predict Covariance P
 Gamma = [0 0;
@@ -280,30 +247,63 @@ Qd = Omega*Qguess*Omega';
 Rtune = R;
 % % measurement step
 
+for s=1:30
 
-for j = 1:length(tvec)-1
-    H_ekf =[];
-    [~, estimate_state] = ode45(@(t,x) orbitDynamics(x,u_zero,w_zero,mu), [tvec(j), tvec(j+1)],xEkf(:,j), options);
-    xEkf(:,j+1)= estimate_state(end,:)';
-    A_ekf = dynamicsJacobian(xEkf(:,j), mu);
-    F_ekf = eye(4) + dt*A_ekf;
-    P(:,:,j+1) = F_ekf*P(:,:,j)*F_ekf' + Qd;
-    y_curr = ydata{j+1};
-    for col = 1:size(y_curr,2)
-        i = y_curr(4, col);          % 4th row = Station ID
-        z = y_curr(1:3, col);        % Rows 1 to 3 = the 3 measurements
-        xs_i = stationState(i, tvec(j+1), we, Re); % Station state at tvec(j+1)
+    % Generate initial true state
+    L0 = chol(P(:,:,1),'lower');
+    x0_true = xnom(:,1) + L0*randn(4,1);
+
+    % Generate the process noise
+    L = chol(Qtrue,'lower');
+    w = L*randn(2,length(tvec)-1);
     
-        H_ekf = measurementJacobian(xEkf(:,j+1), xs_i);
-       
- 
-        K_gain = P(:,:,j+1)*H_ekf'*inv((H_ekf*P(:,:,j+1)*H_ekf'+Rtune));
-        error = z-measurementModel(xEkf(:,j+1), xs_i);
-
-         xEkf(:,j+1) = xEkf(:,j+1) + K_gain*error;
-         P(:,:,j+1) = (eye(4) - K_gain*H_ekf)*P(:,:,j+1);
+    % Generate noise for all stations, only use for visible stations
+    LR = chol(Rtrue,'lower');
+    % Measurement component x time step x station ID
+    v = zeros(3,length(tvec),N_stations);
+    
+    for i = 1:N_stations
+        v(:,:,i) = LR*randn(3,length(tvec));
     end
+    
+    xTrue = generateTruth(tvec,x0_true,w,mu); %we will use This in our nees
+    ySim = generateMeasurements(xTrue,tvec,v,we,Re,N_stations); 
+
+    % START EKF
+
+    for j = 1:length(tvec)-1
+        H_ekf =[];
+        [~, estimate_state] = ode45(@(t,x) orbitDynamics(x,u_zero,w_zero,mu), [tvec(j), tvec(j+1)],xEkf(:,j), options);
+        xEkf(:,j+1)= estimate_state(end,:)';
+        A_ekf = dynamicsJacobian(xEkf(:,j), mu);
+        F_ekf = eye(4) + dt*A_ekf;
+        P(:,:,j+1) = F_ekf*P(:,:,j)*F_ekf' + Qd;
+        y_curr = ySim{j+1};
+        sum_error = 0;
+        for col = 1:size(y_curr,2)
+            i = y_curr(4, col);          % 4th row = Station ID
+            z = y_curr(1:3, col);        % Rows 1 to 3 = the 3 measurements
+            xs_i = stationState(i, tvec(j+1), we, Re); % Station state at tvec(j+1)
+        
+            H_ekf = measurementJacobian(xEkf(:,j+1), xs_i);
+           
+     
+            K_gain = P(:,:,j+1)*H_ekf'*inv((H_ekf*P(:,:,j+1)*H_ekf'+Rtune));
+            error = z-measurementModel(xEkf(:,j+1), xs_i);
+    
+             xEkf(:,j+1) = xEkf(:,j+1) + K_gain*error(:,:,1); %corrected estimate
+             P(:,:,j+1) = (eye(4) - K_gain*H_ekf)*P(:,:,j+1);
+             error_true(:,j+1) = xTrue(:,j+1) - xEkf(:,j+1);
+             %NEES statistic
+             eps_t = error_true(:,j+1)'*inv(P(:,:,j+1))*error_true(:,j+1);
+             sum_error = sum_error+eps_t;
+        end
+        avg_eps_t = sum_error/N;
+    end
+
 end
+
+
 %Plotting the EKF estimation errors with +/- 2-sigma Bounds
 
 err_ekf = xTrue - xEkf;
