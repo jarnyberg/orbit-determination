@@ -11,7 +11,7 @@ Re = 6378;            % Earth's radius [km]
 h = 300;              % Initial orbital altitude [km]
 r0 = Re + h;          % Nominal orbital radius [km]
 we = 2*pi/86400;      % Earth's angular velocity [rad/s]
-t = tvec;
+
 % Derived Orbital Parameters
 w0 = sqrt(mu/r0^3);   % Nominal orbital angular velocity [rad/s]
 v0 = r0*w0;           % Nominal orbital speed [km/s]
@@ -31,23 +31,25 @@ theta_spacing = pi/6; % Angular separation [rad]
 theta0 = (0:N_stations-1)*theta_spacing;
 
 dt = 10; % seconds
+N_steps = 1400; % propagation intervals (to match given data later on)
+tvec = (0:N_steps)*dt;
+N = length(tvec); % number of samples
 
 %% Linearized Discrete Time Dynamics
 
-% Preallocate time and perturbation state vectors
-t = 0:dt:2*pi()/w0; % Time vector [s]
-dx = zeros(4, length(t)); % Perturbation state vector
+% Preallocate perturbation state vector
+dx = zeros(4, N); % Perturbation state vector
 
 % Define nominal state
-xnom = [r0*cos(w0*t);
-        -r0*w0*sin(w0*t);
-        r0*sin(w0*t);
-        r0*w0*cos(w0*t)];
+xnom = [r0*cos(w0*tvec);
+        -r0*w0*sin(w0*tvec);
+        r0*sin(w0*tvec);
+        r0*w0*cos(w0*tvec)];
 
 % Initialize perturbation
 dx(:,1) = [2; 0.002; -2; 0.004];
 
-for k = 1:length(t)-1
+for k = 1:N-1
 
     % Evalulate Jacobian at nominal state
     A_k = dynamicsJacobian(xnom(:,k), mu);
@@ -73,8 +75,8 @@ stateLabels = {'X [km]', ...
 figure;
 for j = 1:4
     subplot(4,1,j);
-    plot(t,xPerturbed(j,:));
-    plot(t,xnom(j,:))
+    plot(tvec,xPerturbed(j,:));
+    plot(tvec,xnom(j,:))
     ylabel(stateLabels{j});
     grid on;
 end
@@ -85,7 +87,7 @@ sgtitle('States vs. Time, Linearized Approximate Dynamics Simulation');
 figure;
 for j = 1:4
     subplot(4,1,j);
-    plot(t,dx(j,:));
+    plot(tvec,dx(j,:));
     ylabel(stateLabels{j});
     grid on;
 end
@@ -101,13 +103,16 @@ w_zero = [0; 0];
 % Propagate the nonlinear perturbed trajectory for comparison
 initialPerturbedState = xPerturbed(:,1);
 
-[tNonlinear, nonlinearState] = ode45(@(t,x) orbitDynamics(x,u_zero,w_zero,mu), t, initialPerturbedState);
+% Set ode45 tolerances
+options = odeset('RelTol',1e-12,'AbsTol',1e-12);
+
+[tNonlinear, nonlinearState] = ode45(@(tvec,x) orbitDynamics(x,u_zero,w_zero,mu), tvec, initialPerturbedState, options);
 nonlinearState = nonlinearState'; % transpose to match matrix convention
 
 % Nonlinear Simulation of System Dynamics Plot
 for j = 1:4
     subplot(4,1,j);
-    plot(t,nonlinearState(j,:),'g-');
+    plot(tvec,nonlinearState(j,:),'g-');
     ylabel(stateLabels{j});
     grid on;
 end
@@ -118,19 +123,19 @@ sgtitle('States vs. Time, Full Nonlinear Dynamics Simulation');
 
 % Precalculate station states and store in 3-dim matrix
 % state x time step x station ID
-xs_all = zeros(4,length(t),N_stations); 
+xs_all = zeros(4,N,N_stations); 
 
-for k = 1:length(t)
+for k = 1:N
     for i = 1:N_stations
-        xs_all(:,k,i) = stationState(i,t(k),we,Re);
+        xs_all(:,k,i) = stationState(i,tvec(k),we,Re);
     end
 end
 
 % Generate nonlinear, nominal measurements
-nonlinearMeasurement = nan(3,length(t),N_stations);
-linearizedMeasurement = nan(3,length(t),N_stations);
+nonlinearMeasurement = nan(3,N,N_stations);
+linearizedMeasurement = nan(3,N,N_stations);
 
-for k = 1:length(t)
+for k = 1:N
     for i = 1:N_stations
 
         % Extract station state
@@ -167,7 +172,7 @@ for j = 1:3
     subplot(3,1,j);
     hold on;
     for i = 1:N_stations
-        plot(t,linearizedMeasurement(j,:,i),'.','Color',colors(i,:));
+        plot(tvec,linearizedMeasurement(j,:,i),'.','Color',colors(i,:));
     end
     ylabel(measurementLabels{j},'Interpreter','latex');
     grid on;
@@ -182,7 +187,7 @@ for j = 1:3
     subplot(3,1,j);
     hold on;
     for i = 1:N_stations
-        plot(t,nonlinearMeasurement(j,:,i), '.', 'Color', colors(i,:));
+        plot(tvec,nonlinearMeasurement(j,:,i), '.', 'Color', colors(i,:));
     end
     ylabel(measurementLabels{j},'Interpreter','latex');
     grid on;
@@ -197,26 +202,17 @@ sgtitle('Full Nonlinear Model Data Simulation');
 L = chol(Qtrue,'lower');
 w = L*randn(2,length(tvec)-1);
 
-% Implement nonlinear discrete time model
+% Generate noise for all stations, only use for visible stations
+LR = chol(Rtrue,'lower');
+% Measurement component x time step x station ID
+v = zeros(3,length(tvec),N_stations);
 
-% Initial true state
-xTrue = zeros(4,length(tvec));
-xTrue(:,1) = xnom(:,1);
-
-for k = 1:length(tvec)-1
-
-    % Disturbance for current sampling interval
-    wk = w(:,k);
-
-    % Integrate nonlinear dynamics for one interval
-    [~,xSolution] = ode45( ...
-        @(t,x) orbitDynamics(x,u_zero,wk,mu), ...
-        [0 dt],xTrue(:,k));
-
-    % Store final state (take the transpose to make a column vector)
-    xTrue(:,k+1) = xSolution(end,:)';
-
+for i = 1:N_stations
+    v(:,:,i) = LR*randn(3,length(tvec));
 end
+
+xTrue = generateTruth(tvec,xnom(:,1),w,mu); %we will use This in our nees
+ySim = generateMeasurements(xTrue,tvec,v,we,Re,N_stations); 
 
 % Nonlinear Truth Model Plot
 for j = 1:4
@@ -257,29 +253,41 @@ Gamma = [0 0;
          1 0;
          0 0;
          0 1];
-Wtilde = Q;
 
-%%Use Van Loan method to find covariance of process noise
-n = size(xEkf,1);
+% Discrete-time process noise Jacobian
+Omega = dt*Gamma;
 
-[A0] = dynamicsJacobian(initialPerturbedState,mu);
-M = dt*[-A0, Gamma*Wtilde*Gamma';
-            zeros(size(A0)), A0'];
-matrexp_M = expm(M);       
-invFQblock = matrexp_M(1:n,end+1-n:end);
-F0 = matrexp_M(end+1-n:end,end+1-n:end);
-Qneed_to_tune = F0*invFQblock;
+% Initial guess of process noise covariance
+Qguess = Qtrue;
+
+% Discrete-time state disturbance covariance
+Qd = Omega*Qguess*Omega';
+
+
+% Wtilde = Q;
+% 
+% %%Use Van Loan method to find covariance of process noise
+% n = size(xEkf,1);
+% 
+% [A0] = dynamicsJacobian(initialPerturbedState,mu);
+
+% M = dt*[-A0, Gamma*Wtilde*Gamma';
+%             zeros(size(A0)), A0'];
+% matrexp_M = expm(M);       
+% invFQblock = matrexp_M(1:n,end+1-n:end);
+% F0 = matrexp_M(end+1-n:end,end+1-n:end);
+% Qneed_to_tune = F0*invFQblock;
 Rtune = R;
-% measurement step
+% % measurement step
 
 
 for j = 1:length(tvec)-1
     H_ekf =[];
-    [~, estimate_state] = ode45(@(t,x) orbitDynamics(x,u_zero,w_zero,mu), [tvec(j), tvec(j+1)],xEkf(:,j));
+    [~, estimate_state] = ode45(@(t,x) orbitDynamics(x,u_zero,w_zero,mu), [tvec(j), tvec(j+1)],xEkf(:,j), options);
     xEkf(:,j+1)= estimate_state(end,:)';
     A_ekf = dynamicsJacobian(xEkf(:,j), mu);
-    F_ekf(:,:,j) = expm(A_ekf*dt);
-    P(:,:,j+1) = F_ekf(:,:,j)*P(:,:,j)*F_ekf(:,:,j)' + Qneed_to_tune;
+    F_ekf = eye(4) + dt*A_ekf;
+    P(:,:,j+1) = F_ekf*P(:,:,j)*F_ekf' + Qd;
     y_curr = ydata{j+1};
     for col = 1:size(y_curr,2)
         i = y_curr(4, col);          % 4th row = Station ID
