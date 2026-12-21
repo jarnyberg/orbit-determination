@@ -119,6 +119,16 @@ end
 xlabel('Time [s]');
 sgtitle('States vs. Time, Full Nonlinear Dynamics Simulation');
 
+% Error between discretized and nonlinear simulations
+for j = 1:4
+    subplot(4,1,j);
+    plot(tvec,xPerturbed(j,:)-nonlinearState(j,:));
+    ylabel(stateLabels{j});
+    grid on;
+end
+xlabel('Time [s]');
+sgtitle('Error between discretized propogated state and nonlinear state');
+
 %% Measurements
 
 % Precalculate station states and store in 3-dim matrix
@@ -202,10 +212,15 @@ sgtitle('Full Nonlinear Model Data Simulation');
 % Initialize EKF state and covariance
 xEkf = zeros(4,length(tvec));
 error_true = zeros(4,length(tvec));
-P = zeros(4,4,length(tvec)); % Covariance
+P = zeros(4,4,length(tvec)); % Covariance 
+% Store NEES statistics for each Monte Carlo run and time step
+avg_eps_t = zeros(1, length(tvec)); 
+% Store NIS statistics for each Monte Carlo run and time step
+avg_eps_n = zeros(1, length(tvec)); 
+n_meas_count = zeros(1, length(tvec)); % tracks total station measurements per step
 xEkf(:,1) = initialPerturbedState;
 P(:,:,1) = diag([1, 1e-4, 1, 1e-4]);
-
+S = 80; %Number of monte carlo runs
 % Define process and measurement noise covariances
 Q = Qtrue; 
 R = Rtrue;
@@ -225,7 +240,9 @@ Gamma = [0 0;
 Omega = dt*Gamma;
 
 % Initial guess of process noise covariance
-Qguess = Qtrue;
+Qtuning = 1.0*10^-10*[1 0; 0 1];
+Rtune = [0.01 0 0; 0 0.005 0; 0 0 0.01];
+Qguess = Qtuning;
 
 % Discrete-time state disturbance covariance
 Qd = Omega*Qguess*Omega';
@@ -244,14 +261,14 @@ Qd = Omega*Qguess*Omega';
 % invFQblock = matrexp_M(1:n,end+1-n:end);
 % F0 = matrexp_M(end+1-n:end,end+1-n:end);
 % Qneed_to_tune = F0*invFQblock;
-Rtune = R;
+
 % % measurement step
 
-for s=1:30
+for s=1:S
 
     % Generate initial true state
     L0 = chol(P(:,:,1),'lower');
-    x0_true = xnom(:,1) + L0*randn(4,1);
+    x0_true = initialPerturbedState + L0*randn(4,1);
 
     % Generate the process noise
     L = chol(Qtrue,'lower');
@@ -280,28 +297,57 @@ for s=1:30
         P(:,:,j+1) = F_ekf*P(:,:,j)*F_ekf' + Qd;
         y_curr = ySim{j+1};
         sum_error = 0;
+        sum_error_n = 0;
         for col = 1:size(y_curr,2)
             i = y_curr(4, col);          % 4th row = Station ID
             z = y_curr(1:3, col);        % Rows 1 to 3 = the 3 measurements
             xs_i = stationState(i, tvec(j+1), we, Re); % Station state at tvec(j+1)
         
             H_ekf = measurementJacobian(xEkf(:,j+1), xs_i);
-           
-     
-            K_gain = P(:,:,j+1)*H_ekf'*inv((H_ekf*P(:,:,j+1)*H_ekf'+Rtune));
-            error = z-measurementModel(xEkf(:,j+1), xs_i);
-    
-             xEkf(:,j+1) = xEkf(:,j+1) + K_gain*error(:,:,1); %corrected estimate
+            Inn = H_ekf * P(:,:,j+1) * H_ekf' + Rtune;
+            error_n = z-measurementModel(xEkf(:,j+1), xs_i);
+            % wrap angular innovation
+            error_n(3) = wrapRadAngles(error_n(3)); 
+            %Since NIS statistics is evaluated per measurement
+            eps_n = error_n'*inv(Inn)*error_n;
+            avg_eps_n(j+1) = avg_eps_n(j+1) + eps_n;
+            n_meas_count(j+1) = n_meas_count(j+1) + 1;
+            % Prediction step
+            K_gain = P(:,:,j+1)*H_ekf'*inv(Inn);
+             xEkf(:,j+1) = xEkf(:,j+1) + K_gain*error_n(:,:,1); %corrected estimate
              P(:,:,j+1) = (eye(4) - K_gain*H_ekf)*P(:,:,j+1);
-             error_true(:,j+1) = xTrue(:,j+1) - xEkf(:,j+1);
-             %NEES statistic
-             eps_t = error_true(:,j+1)'*inv(P(:,:,j+1))*error_true(:,j+1);
-             sum_error = sum_error+eps_t;
         end
-        avg_eps_t = sum_error/N;
+             error_true = xTrue(:,j+1) - xEkf(:,j+1);
+             %NEES statistic
+             eps_t = error_true'*inv(P(:,:,j+1))*error_true; %Normalized estimation error squared
+             avg_eps_t(j+1) = avg_eps_t(j+1)+eps_t;
     end
-
 end
+             
+             eps_n = error_n'*inv(Inn)*error_n;  %Normalized innovation error squared
+             sum_error_n = sum_error_n + eps_n;
+       
+        avg_eps_t = avg_eps_t/S;
+        avg_eps_n = avg_eps_n/S;
+ 
+
+
+% Chi square test 
+r1nees = chi2inv(0.05/2, 4*S)/S;
+r2nees = chi2inv(1-0.05/2, 4*S)/S;
+% chi square test
+r1niss = chi2inv(0.05/2, 3*S)/S;
+r2niss = chi2inv(1-0.05/2, 3*S)/S;
+%plot Niss and Nees statistic
+% Normalize NIS by the number of available measurements at each time step
+validSteps = n_meas_count > 0;
+avg_eps_n(validSteps) = avg_eps_n(validSteps) ./ n_meas_count(validSteps);
+
+figure;
+plot(tvec, avg_eps_n, 'b', 'LineWidth', 1.2); hold on;
+yline(r1niss, 'r--'); yline(r2niss, 'r--');
+xlabel('Time [s]'); ylabel('Average NIS');
+grid on; legend('NIS', 'Lower bound', 'Upper bound');
 
 
 %Plotting the EKF estimation errors with +/- 2-sigma Bounds
@@ -322,3 +368,11 @@ for j = 1:4
 end
 xlabel('Time [s]');
 sgtitle('EKF State Estimation Errors vs. Time');
+% Plot NEES statistic with chi-square confidence bounds
+figure;
+plot(tvec, avg_eps_t, 'b', 'LineWidth', 1.2); hold on;
+yline(r1nees, 'r--'); yline(r2nees, 'r--');
+xlabel('Time [s]'); ylabel('Average NEES');
+grid on; legend('NEES', 'Lower bound', 'Upper bound');
+
+
