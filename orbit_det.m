@@ -109,10 +109,11 @@ options = odeset('RelTol',1e-12,'AbsTol',1e-12);
 [tNonlinear, nonlinearState] = ode45(@(tvec,x) orbitDynamics(x,u_zero,w_zero,mu), tvec, initialPerturbedState, options);
 nonlinearState = nonlinearState'; % transpose to match matrix convention
 
+figure;
 % Nonlinear Simulation of System Dynamics Plot
 for j = 1:4
     subplot(4,1,j);
-    plot(tvec,nonlinearState(j,:),'g-');
+    plot(tvec,nonlinearState(j,:));
     ylabel(stateLabels{j});
     grid on;
 end
@@ -120,14 +121,15 @@ xlabel('Time [s]');
 sgtitle('States vs. Time, Full Nonlinear Dynamics Simulation');
 
 % Error between discretized and nonlinear simulations
+figure;
 for j = 1:4
     subplot(4,1,j);
-    plot(tvec,xPerturbed(j,:)-nonlinearState(j,:));
+    plot(tvec,nonlinearState(j,:)-xPerturbed(j,:));
     ylabel(stateLabels{j});
     grid on;
 end
 xlabel('Time [s]');
-sgtitle('Error between discretized propogated state and nonlinear state');
+sgtitle('Error, nonlinear and discretized state');
 
 %% Measurements
 
