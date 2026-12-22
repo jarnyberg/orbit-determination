@@ -120,6 +120,17 @@ end
 xlabel('Time [s]');
 sgtitle('States vs. Time, Full Nonlinear Dynamics Simulation');
 
+% Error between discretized and nonlinear simulations
+figure;
+for j = 1:4
+    subplot(4,1,j);
+    plot(tvec,nonlinearState(j,:)-xPerturbed(j,:));
+    ylabel(stateLabels{j});
+    grid on;
+end
+xlabel('Time [s]');
+sgtitle('Error, nonlinear and discretized state');
+
 %% Measurements
 
 % Precalculate station states and store in 3-dim matrix
@@ -197,7 +208,7 @@ end
 xlabel('Time [s]');
 sgtitle('Full Nonlinear Model Data Simulation');
 
-%% Truth Model Using Nonlinear Equations
+%% Extended Kalman Filter Truth Model Testing
 
 % Designing an EKF for the non-linear function
 % Initialize EKF state and covariance
@@ -231,7 +242,7 @@ Gamma = [0 0;
 Omega = dt*Gamma;
 
 % Initial guess of process noise covariance
-Qtuning = 1.0*10^-10*[1 0; 0 1];
+Qtuning = 1*10^-10*[1 0; 0 1];
 Rtune = diag([0.01, 1.0, 0.01]);
 Qguess = Qtuning;
 
@@ -319,13 +330,63 @@ for s=1:S
         P_last     = P;
     end
 end
+
+% Plots for 'typical' simulation instance
+figure;
+for j = 1:4
+    subplot(4,1,j);
+    plot(tvec,xTrue_last(j,:));
+    ylabel(stateLabels{j});
+    grid on;
+end
+xlabel('Time [s]');
+sgtitle('Noisy Simulated Ground Truth States');
+
+
+% Extract the measurements from the cell array for plotting
+% Measurement component x time step x station ID
+noisyMeasurement = nan(3,N,N_stations);
+
+for k = 1:N
+    for col = 1:size(ySim{k},2)
+        i = ySim{k}(4,col); % station id
+        noisyMeasurement(:,k,i) = ySim{k}(1:3,col);
+    end
+end
+
+figure;
+for j = 1:3
+    subplot(3,1,j);
+    hold on;
+    for i = 1:N_stations
+        plot(tvec,noisyMeasurement(j,:,i), '.', 'Color', colors(i,:));
+    end
+    ylabel(measurementLabels{j},'Interpreter','latex');
+    grid on;
+    hold off;
+end
+xlabel('Time [s]');
+sgtitle('Noisy Simulated Measurement Data');
+
+figure;
+for j = 1:4
+    subplot(4,1,j);
+    sigma2 = 2*sqrt(squeeze(P_last(j,j,:)))';
+    plot(tvec,xEkf_last(j,:)-xTrue_last(j,:),'b'); 
+    hold on;
+    plot(tvec,sigma2,'r--');
+    plot(tvec,-sigma2,'r--');
+    ylabel(stateLabels{j});
+    grid on;
+end
+xlabel('Time [s]');
+sgtitle('EKF State Estimation Errors and 2\sigma Bounds');
+
             
 avg_eps_t = avg_eps_t/S;
 validSteps = n_meas_count > 0;
 avg_eps_n_plot = nan(1, length(tvec));
 avg_eps_n_plot(validSteps) = avg_eps_n(validSteps) ./ n_meas_count(validSteps);
- 
-
 
 % Chi square test 
 r1nees = chi2inv(0.05/2, 4*S)/S;
@@ -333,8 +394,13 @@ r2nees = chi2inv(1-0.05/2, 4*S)/S;
 % chi square test
 r1niss = chi2inv(0.05/2, 3*S)/S;
 r2niss = chi2inv(1-0.05/2, 3*S)/S;
-%plot Niss and Nees statistic
 
+% Check what percentage of statistics fall inside chi bounds
+NEEScoverage = 100*mean(avg_eps_t(2:N) >= r1nees & avg_eps_t(2:N) <= r2nees);
+NIScoverage = 100*mean(avg_eps_n_plot(validSteps) >= r1niss & ...
+    avg_eps_n_plot(validSteps) <= r2niss);
+
+%plot Niss and Nees statistic
 
 figure;
 plot(tvec, avg_eps_n_plot, 'b', 'LineWidth', 1.2); hold on;
@@ -367,7 +433,8 @@ plot(tvec, avg_eps_t, 'b', 'LineWidth', 1.2); hold on;
 yline(r1nees, 'r--'); yline(r2nees, 'r--');
 xlabel('Time [s]'); ylabel('Average NEES');
 grid on; legend('NEES', 'Lower bound', 'Upper bound');
-% EKF using actual measurements
+
+%% EKF using actual measurements
 
 for j = 1:length(tvec)-1
         H_ekf =[];
@@ -376,7 +443,7 @@ for j = 1:length(tvec)-1
         A_ekf = dynamicsJacobian(xEkf(:,j), mu);
         F_ekf = eye(4) + dt*A_ekf;
         P(:,:,j+1) = F_ekf*P(:,:,j)*F_ekf' + Qd;
-        y_curr = ydata{j+1};
+        y_curr = ydata{j+1}; % use provided measurement data (unknown true state)
         
         for col = 1:size(y_curr,2)
             i = y_curr(4, col);          % 4th row = Station ID
@@ -409,7 +476,7 @@ for j = 1:4
     ylabel(stateLabels{j});
     grid on;
     if j == 1
-        legend('Estimation Error', '+2\sigma Bound', '-2\sigma Bound');
+        legend('Estimated State', '+2\sigma Bound', '-2\sigma Bound');
     end
 end
 xlabel('Time [s]');
@@ -424,17 +491,5 @@ for j = 1:4
 end
 xlabel('Time [s]');
 sgtitle('EKF 2\sigma Uncertainty Bounds vs. Time');
-err_ekf = xTrue - xEkf;
-figure;
-for j = 1:4
-    subplot(4,1,j);
-    sigma2 = 2 * sqrt(squeeze(P(j,j,:)))';
-    plot(tvec, err_ekf(j,:), 'b', 'LineWidth', 1.2); hold on;
-    plot(tvec, sigma2, 'r--', 'LineWidth', 1);
-    plot(tvec, -sigma2, 'r--', 'LineWidth', 1);
-    ylabel(stateLabels{j});
-    grid on;
-    if j == 1
-        legend('Estimation Error', '+2\sigma Bound', '-2\sigma Bound');
-    end
-end
+
+
