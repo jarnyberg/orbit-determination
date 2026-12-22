@@ -113,23 +113,12 @@ figure;
 % Nonlinear Simulation of System Dynamics Plot
 for j = 1:4
     subplot(4,1,j);
-    plot(tvec,nonlinearState(j,:));
+    plot(tvec,nonlinearState(j,:),'g-');
     ylabel(stateLabels{j});
     grid on;
 end
 xlabel('Time [s]');
 sgtitle('States vs. Time, Full Nonlinear Dynamics Simulation');
-
-% Error between discretized and nonlinear simulations
-figure;
-for j = 1:4
-    subplot(4,1,j);
-    plot(tvec,nonlinearState(j,:)-xPerturbed(j,:));
-    ylabel(stateLabels{j});
-    grid on;
-end
-xlabel('Time [s]');
-sgtitle('Error, nonlinear and discretized state');
 
 %% Measurements
 
@@ -222,7 +211,7 @@ avg_eps_n = zeros(1, length(tvec));
 n_meas_count = zeros(1, length(tvec)); % tracks total station measurements per step
 xEkf(:,1) = initialPerturbedState;
 P(:,:,1) = diag([1, 1e-4, 1, 1e-4]);
-S = 80; %Number of monte carlo runs
+S = 100; %Number of monte carlo runs
 % Define process and measurement noise covariances
 Q = Qtrue; 
 R = Rtrue;
@@ -243,7 +232,7 @@ Omega = dt*Gamma;
 
 % Initial guess of process noise covariance
 Qtuning = 1.0*10^-10*[1 0; 0 1];
-Rtune = [0.01 0 0; 0 0.005 0; 0 0 0.01];
+Rtune = diag([0.01, 1.0, 0.01]);
 Qguess = Qtuning;
 
 % Discrete-time state disturbance covariance
@@ -324,13 +313,17 @@ for s=1:S
              eps_t = error_true'*inv(P(:,:,j+1))*error_true; %Normalized estimation error squared
              avg_eps_t(j+1) = avg_eps_t(j+1)+eps_t;
     end
+    if s == S
+        xTrue_last = xTrue;
+        xEkf_last  = xEkf;
+        P_last     = P;
+    end
 end
-             
-             eps_n = error_n'*inv(Inn)*error_n;  %Normalized innovation error squared
-             sum_error_n = sum_error_n + eps_n;
-       
-        avg_eps_t = avg_eps_t/S;
-        avg_eps_n = avg_eps_n/S;
+            
+avg_eps_t = avg_eps_t/S;
+validSteps = n_meas_count > 0;
+avg_eps_n_plot = nan(1, length(tvec));
+avg_eps_n_plot(validSteps) = avg_eps_n(validSteps) ./ n_meas_count(validSteps);
  
 
 
@@ -341,12 +334,10 @@ r2nees = chi2inv(1-0.05/2, 4*S)/S;
 r1niss = chi2inv(0.05/2, 3*S)/S;
 r2niss = chi2inv(1-0.05/2, 3*S)/S;
 %plot Niss and Nees statistic
-% Normalize NIS by the number of available measurements at each time step
-validSteps = n_meas_count > 0;
-avg_eps_n(validSteps) = avg_eps_n(validSteps) ./ n_meas_count(validSteps);
+
 
 figure;
-plot(tvec, avg_eps_n, 'b', 'LineWidth', 1.2); hold on;
+plot(tvec, avg_eps_n_plot, 'b', 'LineWidth', 1.2); hold on;
 yline(r1niss, 'r--'); yline(r2niss, 'r--');
 xlabel('Time [s]'); ylabel('Average NIS');
 grid on; legend('NIS', 'Lower bound', 'Upper bound');
@@ -376,5 +367,74 @@ plot(tvec, avg_eps_t, 'b', 'LineWidth', 1.2); hold on;
 yline(r1nees, 'r--'); yline(r2nees, 'r--');
 xlabel('Time [s]'); ylabel('Average NEES');
 grid on; legend('NEES', 'Lower bound', 'Upper bound');
+% EKF using actual measurements
 
+for j = 1:length(tvec)-1
+        H_ekf =[];
+        [~, estimate_state] = ode45(@(t,x) orbitDynamics(x,u_zero,w_zero,mu), [tvec(j), tvec(j+1)],xEkf(:,j), options);
+        xEkf(:,j+1)= estimate_state(end,:)';
+        A_ekf = dynamicsJacobian(xEkf(:,j), mu);
+        F_ekf = eye(4) + dt*A_ekf;
+        P(:,:,j+1) = F_ekf*P(:,:,j)*F_ekf' + Qd;
+        y_curr = ydata{j+1};
+        
+        for col = 1:size(y_curr,2)
+            i = y_curr(4, col);          % 4th row = Station ID
+            z = y_curr(1:3, col);        % Rows 1 to 3 = the 3 measurements
+            xs_i = stationState(i, tvec(j+1), we, Re); % Station state at tvec(j+1)
+        
+            H_ekf = measurementJacobian(xEkf(:,j+1), xs_i);
+            Inn = H_ekf * P(:,:,j+1) * H_ekf' + Rtune;
+            error_n = z-measurementModel(xEkf(:,j+1), xs_i);
+            % wrap angular innovation
+            error_n(3) = wrapRadAngles(error_n(3)); 
+            %Since NIS statistics is evaluated per measurement
+            eps_n = error_n'*inv(Inn)*error_n;
+            avg_eps_n(j+1) = avg_eps_n(j+1) + eps_n;
+            n_meas_count(j+1) = n_meas_count(j+1) + 1;
+            % Prediction step
+            K_gain = P(:,:,j+1)*H_ekf'*inv(Inn);
+             xEkf(:,j+1) = xEkf(:,j+1) + K_gain*error_n(:,:,1); %corrected estimate
+             P(:,:,j+1) = (eye(4) - K_gain*H_ekf)*P(:,:,j+1);
+        end
+end
 
+figure;
+for j = 1:4
+    subplot(4,1,j);
+    sigma2 = 2 * sqrt(squeeze(P(j,j,:)))';
+    plot(tvec, xEkf(j,:), 'b', 'LineWidth', 1.2); hold on;
+    plot(tvec, xEkf(j,:) + sigma2, 'r--', 'LineWidth', 1);
+    plot(tvec, xEkf(j,:) -sigma2, 'r--', 'LineWidth', 1);
+    ylabel(stateLabels{j});
+    grid on;
+    if j == 1
+        legend('Estimation Error', '+2\sigma Bound', '-2\sigma Bound');
+    end
+end
+xlabel('Time [s]');
+sgtitle('EKF State Estimation  vs. Time');
+figure;
+for j = 1:4
+    subplot(4,1,j);
+    sigma2 = 2 * sqrt(squeeze(P(j,j,:)))';
+    semilogy(tvec, sigma2, 'r', 'LineWidth', 1.2);
+    ylabel(['2\sigma ' stateLabels{j}]);
+    grid on;
+end
+xlabel('Time [s]');
+sgtitle('EKF 2\sigma Uncertainty Bounds vs. Time');
+err_ekf = xTrue - xEkf;
+figure;
+for j = 1:4
+    subplot(4,1,j);
+    sigma2 = 2 * sqrt(squeeze(P(j,j,:)))';
+    plot(tvec, err_ekf(j,:), 'b', 'LineWidth', 1.2); hold on;
+    plot(tvec, sigma2, 'r--', 'LineWidth', 1);
+    plot(tvec, -sigma2, 'r--', 'LineWidth', 1);
+    ylabel(stateLabels{j});
+    grid on;
+    if j == 1
+        legend('Estimation Error', '+2\sigma Bound', '-2\sigma Bound');
+    end
+end
